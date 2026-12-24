@@ -525,18 +525,39 @@ pub async fn ensure_admin_ui_and_open(
         }
         "adminer" => {
             let adm_dir = tools_root.join("adminer");
+            let core_php = adm_dir.join("adminer-core.php");
             let idx = adm_dir.join("index.php");
+            if !core_php.exists() {
+                if idx.exists() {
+                    tokio::fs::rename(&idx, &core_php).await?;
+                } else {
+                    tokio::fs::create_dir_all(&adm_dir).await?;
+                    let bytes = client
+                        .get("https://www.adminer.org/latest.php")
+                        .send()
+                        .await
+                        .map_err(|e| AppError::Config(format!("Tải Adminer lỗi: {e}")))?
+                        .bytes()
+                        .await
+                        .map_err(|e| AppError::Config(format!("Đọc Adminer lỗi: {e}")))?;
+                    tokio::fs::write(&core_php, &bytes).await?;
+                }
+            }
             if !idx.exists() {
-                tokio::fs::create_dir_all(&adm_dir).await?;
-                let bytes = client
-                    .get("https://www.adminer.org/latest.php")
-                    .send()
-                    .await
-                    .map_err(|e| AppError::Config(format!("Tải Adminer lỗi: {e}")))?
-                    .bytes()
-                    .await
-                    .map_err(|e| AppError::Config(format!("Đọc Adminer lỗi: {e}")))?;
-                tokio::fs::write(&idx, &bytes).await?;
+                let wrapper = r#"<?php
+function adminer_object() {
+    if (class_exists('Adminer\Adminer')) {
+        return new class extends Adminer\Adminer {
+            function login($login, $password) { return true; }
+        };
+    }
+    return new class extends Adminer {
+        function login($login, $password) { return true; }
+    };
+}
+include __DIR__ . '/adminer-core.php';
+"#;
+                tokio::fs::write(&idx, wrapper).await?;
             }
             let url = format!(
                 "http://127.0.0.1:8089/?pgsql=127.0.0.1:{db_port}&username=postgres"
