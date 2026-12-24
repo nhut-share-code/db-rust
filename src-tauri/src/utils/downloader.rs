@@ -410,7 +410,15 @@ pub async fn ensure_admin_ui_and_open(
 
     // Start PHP built-in web server on the admin port if not already listening.
     if is_port_available(port) {
+        let ini_path = base_dir
+            .join("bin")
+            .join("php")
+            .join(php_version)
+            .join("php.ini");
         let mut cmd = std::process::Command::new(&php_exe);
+        if ini_path.exists() {
+            cmd.args(["-c", &ini_path.to_string_lossy()]);
+        }
         cmd.args([
             "-S",
             &format!("127.0.0.1:{port}"),
@@ -517,7 +525,21 @@ fn prepare_default_configs(target_dir: &Path, service_id: &str) -> Result<(), Ap
             let ini = target_dir.join("php.ini");
             let dev_ini = target_dir.join("php.ini-development");
             if !ini.exists() && dev_ini.exists() {
-                fs::copy(dev_ini, ini)?;
+                let mut content = fs::read_to_string(&dev_ini)?;
+                for line in [
+                    "extension_dir = \"ext\"",
+                    "extension=curl",
+                    "extension=fileinfo",
+                    "extension=mbstring",
+                    "extension=mysqli",
+                    "extension=openssl",
+                    "extension=pdo_mysql",
+                    "extension=pdo_pgsql",
+                    "extension=pgsql",
+                ] {
+                    content = content.replace(&format!(";{line}"), line);
+                }
+                fs::write(ini, content)?;
             }
         }
         "mysql" => {
