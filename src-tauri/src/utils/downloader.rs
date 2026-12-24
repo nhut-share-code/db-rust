@@ -234,44 +234,84 @@ pub async fn download_and_extract_service(
     emit_progress(app, service_id, 0, None, "downloading", format!("Đang kết nối tới {}", url));
 
     let client = http_client()?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| AppError::Config(format!("Tải xuống thất bại: {e}")))?;
+    let req_res = client.get(url).send().await;
 
-    if !response.status().is_success() {
-        return Err(AppError::Config(format!(
-            "Server trả về mã lỗi HTTP {} ({})",
-            response.status(),
-            url
-        )));
-    }
-
-    let total_bytes = response.content_length();
-    let mut file = File::create(&zip_path)?;
-    let mut stream = response.bytes_stream();
     let mut downloaded: u64 = 0;
-    let mut last_emit: u64 = 0;
+    let mut total_bytes: Option<u64> = None;
 
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| AppError::Config(format!("Lỗi đọc stream: {e}")))?;
-        file.write_all(&bytes)?;
-        downloaded += bytes.len() as u64;
+    match req_res {
+        Ok(response) => {
+            if !response.status().is_success() {
+                return Err(AppError::Config(format!(
+                    "Server trả về mã lỗi HTTP {} ({})",
+                    response.status(),
+                    url
+                )));
+            }
 
-        if downloaded - last_emit >= 262_144 || total_bytes == Some(downloaded) {
-            last_emit = downloaded;
+            total_bytes = response.content_length();
+            let mut file = File::create(&zip_path)?;
+            let mut stream = response.bytes_stream();
+            let mut last_emit: u64 = 0;
+
+            while let Some(chunk) = stream.next().await {
+                let bytes = chunk.map_err(|e| AppError::Config(format!("Lỗi đọc stream: {e}")))?;
+                file.write_all(&bytes)?;
+                downloaded += bytes.len() as u64;
+
+                if downloaded - last_emit >= 262_144 || total_bytes == Some(downloaded) {
+                    last_emit = downloaded;
+                    emit_progress(
+                        app,
+                        service_id,
+                        downloaded,
+                        total_bytes,
+                        "downloading",
+                        format!("Đang tải {}...", service_id),
+                    );
+                }
+            }
+        }
+        Err(req_err) => {
+            // Fallback to system `curl` (built-in on Windows 10/11) if `reqwest` fails (e.g. proxy/IPv6/CDN reset).
             emit_progress(
                 app,
                 service_id,
-                downloaded,
-                total_bytes,
+                0,
+                None,
                 "downloading",
-                format!("Đang tải {}...", service_id),
+                "Đang thử tải lại bằng curl hệ thống...",
             );
+            let mut curl = tokio::process::Command::new("curl");
+            curl.args([
+                "-L",
+                "--fail",
+                "--retry",
+                "2",
+                "-sS",
+                "-A",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "-o",
+                &zip_path.to_string_lossy(),
+                url,
+            ]);
+            #[cfg(windows)]
+            curl.creation_flags(CREATE_NO_WINDOW);
+
+            let output = curl.output().await.map_err(|_| {
+                AppError::Config(format!("Tải xuống thất bại: {req_err}"))
+            })?;
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(AppError::Config(format!(
+                    "Tải xuống thất bại ({req_err}) | curl: {}",
+                    stderr.trim()
+                )));
+            }
+            downloaded = tokio::fs::metadata(&zip_path).await.map(|m| m.len()).unwrap_or(0);
         }
     }
-    drop(file);
 
     emit_progress(
         app,
