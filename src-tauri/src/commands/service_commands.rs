@@ -146,9 +146,43 @@ pub async fn download_service(
 pub async fn open_admin_ui(
     manager: State<'_, SharedManager>,
     tool: String,
+    db_port: Option<u16>,
 ) -> Result<(), AppError> {
     let php_info = manager.get_service_info("php").await?;
-    ensure_admin_ui_and_open(manager.base_dir(), &php_info.version, &tool).await
+    let port = match db_port {
+        Some(p) => p,
+        None => match tool.as_str() {
+            "adminer" => manager.get_service_info("postgresql").await.map(|i| i.port).unwrap_or(5432),
+            "compass" => manager.get_service_info("mongodb").await.map(|i| i.port).unwrap_or(27017),
+            _ => manager.get_service_info("mysql").await.map(|i| i.port).unwrap_or(3306),
+        },
+    };
+    ensure_admin_ui_and_open(manager.base_dir(), &php_info.version, &tool, port).await
+}
+
+#[tauri::command]
+pub async fn redis_exec(
+    manager: State<'_, SharedManager>,
+    command: String,
+) -> Result<String, AppError> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let port = manager.get_service_info("redis").await?.port;
+    let mut stream = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map_err(|_| AppError::Config(format!("Timeout kết nối Redis tại 127.0.0.1:{port}")))?
+    .map_err(|e| AppError::Config(format!("Không kết nối được Redis (hãy Start Redis trước): {e}")))?;
+
+    let line = format!("{}\r\n", command.trim());
+    stream.write_all(line.as_bytes()).await?;
+
+    let mut buf = vec![0u8; 8192];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(2), stream.read(&mut buf))
+        .await
+        .map_err(|_| AppError::Config("Timeout đọc phản hồi Redis".to_string()))??;
+    Ok(String::from_utf8_lossy(&buf[..n]).to_string())
 }
 
 #[tauri::command]

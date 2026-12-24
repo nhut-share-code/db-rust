@@ -322,12 +322,90 @@ pub async fn download_and_extract_service(
     Ok(target_dir)
 }
 
-/// Ensures phpMyAdmin or Adminer is downloaded and launches it using PHP's built-in web server.
+/// Ensures phpMyAdmin, Adminer, or MongoDB Compass is downloaded and launches it.
 pub async fn ensure_admin_ui_and_open(
     base_dir: &Path,
     php_version: &str,
     tool: &str,
+    db_port: u16,
 ) -> Result<(), AppError> {
+    let tools_root = base_dir.join("bin").join("tools");
+    let client = http_client()?;
+
+    if tool == "compass" {
+        let compass_dir = tools_root.join("compass");
+        let compass_exe = compass_dir.join("MongoDBCompass.exe");
+        if !compass_exe.exists() {
+            let json: serde_json::Value = client
+                .get("https://api.github.com/repos/mongodb-js/compass/releases/latest")
+                .send()
+                .await
+                .map_err(|e| AppError::Config(format!("Không lấy được bản MongoDB Compass mới nhất: {e}")))?
+                .json()
+                .await
+                .map_err(|e| AppError::Config(format!("Lỗi JSON Compass: {e}")))?;
+
+            let mut zip_url: Option<String> = None;
+            let mut exe_url: Option<String> = None;
+            if let Some(assets) = json["assets"].as_array() {
+                for a in assets {
+                    if let Some(u) = a["browser_download_url"].as_str() {
+                        if u.ends_with("win32-x64.zip") {
+                            zip_url = Some(u.to_string());
+                        } else if u.ends_with("win32-x64.exe") {
+                            exe_url = Some(u.to_string());
+                        }
+                    }
+                }
+            }
+
+            if let Some(url) = zip_url {
+                tokio::fs::create_dir_all(&tools_root).await?;
+                let tmp_zip = tools_root.join("compass.zip");
+                let bytes = client
+                    .get(&url)
+                    .send()
+                    .await
+                    .map_err(|e| AppError::Config(format!("Tải Compass lỗi: {e}")))?
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::Config(format!("Đọc Compass lỗi: {e}")))?;
+                tokio::fs::write(&tmp_zip, &bytes).await?;
+                let z = tmp_zip.clone();
+                let d = compass_dir.clone();
+                tokio::task::spawn_blocking(move || extract_zip_portable(&z, &d, "compass"))
+                    .await
+                    .map_err(|e| AppError::Config(e.to_string()))??;
+                let _ = tokio::fs::remove_file(&tmp_zip).await;
+            } else if let Some(url) = exe_url {
+                tokio::fs::create_dir_all(&compass_dir).await?;
+                let installer = compass_dir.join("MongoDBCompassSetup.exe");
+                let bytes = client
+                    .get(&url)
+                    .send()
+                    .await
+                    .map_err(|e| AppError::Config(format!("Tải Compass installer lỗi: {e}")))?
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::Config(format!("Đọc Compass installer lỗi: {e}")))?;
+                tokio::fs::write(&installer, &bytes).await?;
+                std::process::Command::new(&installer).spawn()?;
+                return Ok(());
+            } else {
+                return Err(AppError::Config(
+                    "Không tìm thấy gói MongoDB Compass Windows x64".to_string(),
+                ));
+            }
+        }
+
+        if compass_exe.exists() {
+            std::process::Command::new(&compass_exe)
+                .arg(format!("mongodb://127.0.0.1:{db_port}"))
+                .spawn()?;
+        }
+        return Ok(());
+    }
+
     let php_exe = base_dir
         .join("bin")
         .join("php")
@@ -340,10 +418,7 @@ pub async fn ensure_admin_ui_and_open(
         ));
     }
 
-    let tools_root = base_dir.join("bin").join("tools");
-    let client = http_client()?;
-
-    let (doc_root, port) = match tool {
+    let (doc_root, port, open_url) = match tool {
         "phpmyadmin" => {
             let pma_dir = tools_root.join("phpmyadmin");
             if !pma_dir.join("index.php").exists() {
@@ -386,7 +461,7 @@ pub async fn ensure_admin_ui_and_open(
                     tokio::fs::write(cfg_inc, content).await?;
                 }
             }
-            (pma_dir, 8088u16)
+            (pma_dir, 8088u16, "http://127.0.0.1:8088".to_string())
         }
         "adminer" => {
             let adm_dir = tools_root.join("adminer");
@@ -403,7 +478,10 @@ pub async fn ensure_admin_ui_and_open(
                     .map_err(|e| AppError::Config(format!("Đọc Adminer lỗi: {e}")))?;
                 tokio::fs::write(&idx, &bytes).await?;
             }
-            (adm_dir, 8089u16)
+            let url = format!(
+                "http://127.0.0.1:8089/?pgsql=127.0.0.1:{db_port}&username=postgres"
+            );
+            (adm_dir, 8089u16, url)
         }
         _ => return Err(AppError::ServiceNotFound(tool.to_string())),
     };
@@ -434,7 +512,7 @@ pub async fn ensure_admin_ui_and_open(
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     }
 
-    open::that(format!("http://127.0.0.1:{port}"))
+    open::that(open_url)
         .map_err(|e| AppError::Config(format!("Không mở được trình duyệt: {e}")))?;
 
     Ok(())
