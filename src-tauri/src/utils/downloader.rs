@@ -40,6 +40,7 @@ fn http_client() -> Result<reqwest::Client, AppError> {
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .default_headers(headers)
         .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| AppError::Config(format!("HTTP client error: {e}")))
 }
@@ -247,6 +248,17 @@ pub async fn download_and_extract_service(
                         "downloading",
                         format!("Đang tải {}...", service_id),
                     );
+                }
+            }
+            file.flush()?;
+            drop(file);
+
+            if let Some(expected) = total_bytes {
+                if downloaded < expected {
+                    return Err(AppError::Config(format!(
+                        "File tải về chưa hoàn chỉnh ({} / {} bytes). Vui lòng thử lại hoặc dùng link/file .zip trực tiếp.",
+                        downloaded, expected
+                    )));
                 }
             }
         }
