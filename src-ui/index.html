@@ -564,20 +564,37 @@
       }
     }
 
+    const busyAdminTools = new Set();
+
     function adminButtonHtml(s) {
-      if (s.id === 'mysql') return `<button class="btn-sm btn-primary" onclick="openAdminUi('phpmyadmin', ${s.port})">Admin</button>`;
-      if (s.id === 'postgresql') return `<button class="btn-sm btn-primary" onclick="openAdminUi('adminer', ${s.port})">Admin</button>`;
-      if (s.id === 'mongodb') return `<button class="btn-sm btn-primary" onclick="openAdminUi('compass', ${s.port})">Admin</button>`;
+      if (s.id === 'mysql') {
+        const busy = busyAdminTools.has('phpmyadmin');
+        return `<button class="btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="openAdminUi('phpmyadmin', ${s.port})">${busy ? 'Đang mở...' : 'Admin'}</button>`;
+      }
+      if (s.id === 'postgresql') {
+        const busy = busyAdminTools.has('adminer');
+        return `<button class="btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="openAdminUi('adminer', ${s.port})">${busy ? 'Đang mở...' : 'Admin'}</button>`;
+      }
+      if (s.id === 'mongodb') {
+        const busy = busyAdminTools.has('compass');
+        return `<button class="btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="openAdminUi('compass', ${s.port})">${busy ? 'Đang tải...' : 'Admin'}</button>`;
+      }
       if (s.id === 'redis') return `<button class="btn-sm btn-primary" onclick="openRedisModal()">Admin</button>`;
       return '';
     }
 
     async function openAdminUi(tool, dbPort = null) {
-      showToast(`Đang mở ${tool}... (nếu lần đầu sẽ tự tải)`);
+      if (busyAdminTools.has(tool)) return;
+      busyAdminTools.add(tool);
+      refreshServices();
+      showToast(`Đang tải/mở ${tool}, vui lòng đợi...`);
       try {
         await invoke('open_admin_ui', { tool, dbPort });
       } catch (e) {
         showToast(String(e), true);
+      } finally {
+        busyAdminTools.delete(tool);
+        refreshServices();
       }
     }
 
