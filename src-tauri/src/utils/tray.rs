@@ -13,9 +13,15 @@ pub fn setup_system_tray(app: &AppHandle, manager: Arc<ProcessManager>) -> tauri
 
     let menu = Menu::with_items(app, &[&show_item, &start_all_item, &stop_all_item, &quit_item])?;
 
-    TrayIconBuilder::new()
+    let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("DB-RUST - Local Dev Stack")
+        .tooltip("DB-RUST - Local Dev Stack");
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder
         .on_menu_event(move |app, event| {
             let mgr = Arc::clone(&manager);
             match event.id.as_ref() {
