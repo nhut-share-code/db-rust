@@ -23,7 +23,7 @@
 
 ## ✨ Tính năng nổi bật
 
-- **🚀 Quản lý vòng đời dịch vụ:** Hỗ trợ **Start / Stop / Restart** từng dịch vụ và **Start All / Stop All**. Tiến trình chạy ẩn hoàn toàn trên Windows (`CREATE_NO_WINDOW`) và tự động dọn dẹp (`graceful shutdown`) khi thoát app để tránh tiến trình mồ côi.
+- **🚀 Quản lý vòng đời dịch vụ:** Hỗ trợ **Start / Stop / Restart** từng dịch vụ và **Start All / Stop All**. Tiến trình chạy ẩn hoàn toàn trên Windows (`CREATE_NO_WINDOW`) và tự động dọn dẹp (`graceful shutdown`) khi thoát app để tránh tiến trình chạy ngầm.
 - **📦 Tải tự động (Auto-Download) & Portable:** Tự động dò phiên bản mới nhất, tải và giải nén các dịch vụ vào thư mục `bin/<service>/<version>/`. Hỗ trợ cài trực tiếp từ file `.zip` có sẵn trên máy.
 - **🛠️ Tích hợp sẵn giao diện Admin (1-Click):**
   - **MySQL:** Tự tải & mở **phpMyAdmin** (đăng nhập sẵn `root`).
