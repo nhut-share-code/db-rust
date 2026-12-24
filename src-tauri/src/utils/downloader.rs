@@ -467,7 +467,13 @@ pub async fn install_local_zip_service(
 
 fn extract_zip_portable(zip_path: &Path, target_dir: &Path, service_id: &str) -> Result<(), AppError> {
     if target_dir.exists() {
-        fs::remove_dir_all(target_dir)?;
+        if let Err(e) = fs::remove_dir_all(target_dir) {
+            return Err(AppError::Config(format!(
+                "Không thể xóa thư mục cũ '{}' ({}). Hãy chắc chắn đã Stop dịch vụ và đóng các cửa sổ đang mở thư mục này.",
+                target_dir.display(),
+                e
+            )));
+        }
     }
     fs::create_dir_all(target_dir)?;
 
@@ -508,13 +514,14 @@ fn flatten_single_subdir(dir: &Path) -> Result<(), AppError> {
         .collect();
 
     if entries.len() == 1 && entries[0].is_dir() {
-        let inner = &entries[0];
-        for child in fs::read_dir(inner)?.filter_map(|e| e.ok().map(|x| x.path())) {
+        let tmp_inner = dir.join("__flatten_tmp__");
+        fs::rename(&entries[0], &tmp_inner)?;
+        for child in fs::read_dir(&tmp_inner)?.filter_map(|e| e.ok().map(|x| x.path())) {
             if let Some(name) = child.file_name() {
                 fs::rename(&child, dir.join(name))?;
             }
         }
-        let _ = fs::remove_dir(inner);
+        let _ = fs::remove_dir_all(&tmp_inner);
     }
     Ok(())
 }
