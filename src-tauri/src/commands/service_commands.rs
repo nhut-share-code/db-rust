@@ -5,7 +5,10 @@ use crate::core::port::{is_port_available, suggest_available_port};
 use crate::core::process::{LogEntry, ProcessManager};
 use crate::core::traits::ServiceRuntimeInfo;
 use crate::error::AppError;
-use crate::utils::downloader::{default_download_url, download_and_extract_service};
+use crate::utils::downloader::{
+    download_and_extract_service, ensure_admin_ui_and_open, resolve_latest_download_url,
+    ResolvedDownload,
+};
 use crate::utils::shell::open_quick_shell;
 
 pub type SharedManager = Arc<ProcessManager>;
@@ -107,10 +110,8 @@ pub async fn launch_quick_shell(manager: State<'_, SharedManager>) -> Result<(),
 }
 
 #[tauri::command]
-pub async fn get_default_download_url(service_id: String) -> Result<String, AppError> {
-    default_download_url(&service_id)
-        .map(str::to_string)
-        .ok_or_else(|| AppError::ServiceNotFound(service_id))
+pub async fn get_default_download_url(service_id: String) -> Result<ResolvedDownload, AppError> {
+    resolve_latest_download_url(&service_id).await
 }
 
 #[tauri::command]
@@ -121,15 +122,31 @@ pub async fn download_service(
     version: String,
     url: Option<String>,
 ) -> Result<(), AppError> {
-    let target_url = match url.filter(|u| !u.trim().is_empty()) {
-        Some(u) => u,
-        None => default_download_url(&service_id)
-            .map(str::to_string)
-            .ok_or_else(|| AppError::ServiceNotFound(service_id.clone()))?,
+    let (resolved_ver, target_url) = match url.filter(|u| !u.trim().is_empty()) {
+        Some(u) => (version, u),
+        None => {
+            let res = resolve_latest_download_url(&service_id).await?;
+            (res.version, res.url)
+        }
     };
 
-    download_and_extract_service(&app, manager.base_dir(), &service_id, &version, &target_url)
-        .await?;
-    manager.update_version(&service_id, version).await?;
+    download_and_extract_service(
+        &app,
+        manager.base_dir(),
+        &service_id,
+        &resolved_ver,
+        &target_url,
+    )
+    .await?;
+    manager.update_version(&service_id, resolved_ver).await?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn open_admin_ui(
+    manager: State<'_, SharedManager>,
+    tool: String,
+) -> Result<(), AppError> {
+    let php_info = manager.get_service_info("php").await?;
+    ensure_admin_ui_and_open(manager.base_dir(), &php_info.version, &tool).await
 }

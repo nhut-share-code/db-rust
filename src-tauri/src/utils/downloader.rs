@@ -5,7 +5,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
+use crate::core::port::is_port_available;
 use crate::error::AppError;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DownloadProgress {
@@ -16,15 +20,152 @@ pub struct DownloadProgress {
     pub message: String,
 }
 
-/// Returns a sensible default Windows x64 portable `.zip` URL for each built-in service.
-pub fn default_download_url(service_id: &str) -> Option<&'static str> {
+#[derive(Debug, Clone, Serialize)]
+pub struct ResolvedDownload {
+    pub version: String,
+    pub url: String,
+}
+
+fn http_client() -> Result<reqwest::Client, AppError> {
+    reqwest::Client::builder()
+        .user_agent("DB-RUST/0.1 (Windows x64)")
+        .build()
+        .map_err(|e| AppError::Config(format!("HTTP client error: {e}")))
+}
+
+/// Extracts the first substring matching `prefix` ... `suffix` (simple zero-dependency scraper).
+fn extract_between<'a>(haystack: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
+    let start = haystack.find(prefix)? + prefix.len();
+    let rest = &haystack[start..];
+    let end = rest.find(suffix)?;
+    Some(&rest[..end])
+}
+
+/// Dynamically resolves the latest official Windows x64 portable `.zip` URL for a service.
+pub async fn resolve_latest_download_url(service_id: &str) -> Result<ResolvedDownload, AppError> {
+    let client = http_client()?;
+
     match service_id {
-        "php" => Some("https://windows.php.net/downloads/releases/latest/php-8.3-nts-Win32-vs16-x64-latest.zip"),
-        "mysql" => Some("https://dev.mysql.com/get/Downloads/MySQL-8.0/mysql-8.0.40-winx64.zip"),
-        "postgresql" => Some("https://get.enterprisedb.com/postgresql/postgresql-16.6-1-windows-x64-binaries.zip"),
-        "mongodb" => Some("https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-7.0.15.zip"),
-        "redis" => Some("https://github.com/tporadowski/redis/releases/download/v5.0.14.1/Redis-x64-5.0.14.1.zip"),
-        _ => None,
+        "mysql" => {
+            if let Ok(resp) = client.get("https://dev.mysql.com/downloads/mysql/").send().await {
+                if let Ok(html) = resp.text().await {
+                    // Look for e.g. `mysql-8.4.4-winx64.zip` or `mysql-9.2.0-winx64.zip`
+                    if let Some(end_idx) = html.find("-winx64.zip") {
+                        let before = &html[..end_idx];
+                        if let Some(start_idx) = before.rfind("mysql-") {
+                            let ver = &before[start_idx + "mysql-".len()..];
+                            let parts: Vec<&str> = ver.split('.').collect();
+                            if parts.len() >= 2 && ver.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                                let major_minor = format!("{}.{}", parts[0], parts[1]);
+                                let url = format!(
+                                    "https://cdn.mysql.com/Downloads/MySQL-{}/mysql-{}-winx64.zip",
+                                    major_minor, ver
+                                );
+                                return Ok(ResolvedDownload {
+                                    version: ver.to_string(),
+                                    url,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(ResolvedDownload {
+                version: "8.4.3".to_string(),
+                url: "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.3-winx64.zip".to_string(),
+            })
+        }
+        "php" => {
+            if let Ok(resp) = client.get("https://windows.php.net/download/").send().await {
+                if let Ok(html) = resp.text().await {
+                    if let Some(rel) = extract_between(&html, "/downloads/releases/php-", "-nts-Win32-") {
+                        if let Some(end_idx) = html.find(&format!("php-{rel}-nts-Win32-")) {
+                            let slice = &html[end_idx..];
+                            if let Some(zip_end) = slice.find("-x64.zip") {
+                                let filename = format!("{}-x64.zip", &slice[..zip_end]);
+                                return Ok(ResolvedDownload {
+                                    version: rel.to_string(),
+                                    url: format!("https://windows.php.net/downloads/releases/{filename}"),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(ResolvedDownload {
+                version: "8.4".to_string(),
+                url: "https://windows.php.net/downloads/releases/latest/php-8.4-nts-Win32-vs17-x64-latest.zip".to_string(),
+            })
+        }
+        "redis" => {
+            if let Ok(resp) = client
+                .get("https://api.github.com/repos/redis-windows/redis-windows/releases/latest")
+                .send()
+                .await
+            {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    let tag = json["tag_name"]
+                        .as_str()
+                        .unwrap_or("7.4.2")
+                        .trim_start_matches('v')
+                        .to_string();
+                    if let Some(assets) = json["assets"].as_array() {
+                        for asset in assets {
+                            if let Some(url) = asset["browser_download_url"].as_str() {
+                                if url.ends_with("Windows-x64-msys2.zip")
+                                    || url.ends_with("Windows-x64-cygwin.zip")
+                                {
+                                    return Ok(ResolvedDownload {
+                                        version: tag,
+                                        url: url.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(ResolvedDownload {
+                version: "5.0.14.1".to_string(),
+                url: "https://github.com/tporadowski/redis/releases/download/v5.0.14.1/Redis-x64-5.0.14.1.zip".to_string(),
+            })
+        }
+        "mongodb" => {
+            if let Ok(resp) = client.get("https://downloads.mongodb.org/current.json").send().await {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(versions) = json["versions"].as_array() {
+                        if let Some(first) = versions.first() {
+                            let ver = first["version"].as_str().unwrap_or("8.0.4").to_string();
+                            if let Some(downloads) = first["downloads"].as_array() {
+                                for d in downloads {
+                                    if d["target"].as_str() == Some("windows")
+                                        && d["arch"].as_str() == Some("x86_64")
+                                    {
+                                        if let Some(url) = d["archive"]["url"].as_str() {
+                                            if url.ends_with(".zip") {
+                                                return Ok(ResolvedDownload {
+                                                    version: ver,
+                                                    url: url.to_string(),
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(ResolvedDownload {
+                version: "8.0.4".to_string(),
+                url: "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.0.4.zip".to_string(),
+            })
+        }
+        "postgresql" => Ok(ResolvedDownload {
+            version: "17.2".to_string(),
+            url: "https://get.enterprisedb.com/postgresql/postgresql-17.2-1-windows-x64-binaries.zip".to_string(),
+        }),
+        _ => Err(AppError::ServiceNotFound(service_id.to_string())),
     }
 }
 
@@ -63,11 +204,7 @@ pub async fn download_and_extract_service(
 
     emit_progress(app, service_id, 0, None, "downloading", format!("Đang kết nối tới {}", url));
 
-    let client = reqwest::Client::builder()
-        .user_agent("DB-RUST/0.1")
-        .build()
-        .map_err(|e| AppError::Config(format!("HTTP client error: {e}")))?;
-
+    let client = http_client()?;
     let response = client
         .get(url)
         .send()
@@ -76,8 +213,9 @@ pub async fn download_and_extract_service(
 
     if !response.status().is_success() {
         return Err(AppError::Config(format!(
-            "Server trả về mã lỗi HTTP {}",
-            response.status()
+            "Server trả về mã lỗi HTTP {} ({})",
+            response.status(),
+            url
         )));
     }
 
@@ -92,7 +230,6 @@ pub async fn download_and_extract_service(
         file.write_all(&bytes)?;
         downloaded += bytes.len() as u64;
 
-        // Throttle UI events (~256 KB) to avoid flooding IPC.
         if downloaded - last_emit >= 262_144 || total_bytes == Some(downloaded) {
             last_emit = downloaded;
             emit_progress(
@@ -138,6 +275,116 @@ pub async fn download_and_extract_service(
     Ok(target_dir)
 }
 
+/// Ensures phpMyAdmin or Adminer is downloaded and launches it using PHP's built-in web server.
+pub async fn ensure_admin_ui_and_open(
+    base_dir: &Path,
+    php_version: &str,
+    tool: &str,
+) -> Result<(), AppError> {
+    let php_exe = base_dir
+        .join("bin")
+        .join("php")
+        .join(php_version)
+        .join(if cfg!(windows) { "php.exe" } else { "php" });
+
+    if !php_exe.exists() {
+        return Err(AppError::Config(
+            "Cần tải PHP trước (bấm 'Tải tự động' ở dòng PHP) để chạy giao diện Admin Web.".to_string(),
+        ));
+    }
+
+    let tools_root = base_dir.join("bin").join("tools");
+    let client = http_client()?;
+
+    let (doc_root, port) = match tool {
+        "phpmyadmin" => {
+            let pma_dir = tools_root.join("phpmyadmin");
+            if !pma_dir.join("index.php").exists() {
+                let ver_json: serde_json::Value = client
+                    .get("https://www.phpmyadmin.net/home_page/version.json")
+                    .send()
+                    .await
+                    .map_err(|e| AppError::Config(format!("Không lấy được bản phpMyAdmin mới nhất: {e}")))?
+                    .json()
+                    .await
+                    .map_err(|e| AppError::Config(format!("Lỗi JSON phpMyAdmin: {e}")))?;
+
+                let ver = ver_json["version"].as_str().unwrap_or("5.2.2");
+                let url = format!(
+                    "https://files.phpmyadmin.net/phpMyAdmin/{ver}/phpMyAdmin-{ver}-all-languages.zip"
+                );
+                let tmp_zip = tools_root.join("pma.zip");
+                tokio::fs::create_dir_all(&tools_root).await?;
+                let bytes = client
+                    .get(&url)
+                    .send()
+                    .await
+                    .map_err(|e| AppError::Config(format!("Tải phpMyAdmin lỗi: {e}")))?
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::Config(format!("Đọc phpMyAdmin lỗi: {e}")))?;
+                tokio::fs::write(&tmp_zip, &bytes).await?;
+
+                let z = tmp_zip.clone();
+                let d = pma_dir.clone();
+                tokio::task::spawn_blocking(move || extract_zip_portable(&z, &d, "phpmyadmin"))
+                    .await
+                    .map_err(|e| AppError::Config(e.to_string()))??;
+                let _ = tokio::fs::remove_file(&tmp_zip).await;
+
+                // Allow passwordless root login for local dev convenience.
+                let cfg_inc = pma_dir.join("config.inc.php");
+                if !cfg_inc.exists() {
+                    let content = "<?php\n$cfg['blowfish_secret'] = 'dbrust_local_dev_secret_key_32bytes!';\n$i = 1;\n$cfg['Servers'][$i]['auth_type'] = 'config';\n$cfg['Servers'][$i]['user'] = 'root';\n$cfg['Servers'][$i]['password'] = '';\n$cfg['Servers'][$i]['host'] = '127.0.0.1';\n$cfg['Servers'][$i]['AllowNoPassword'] = true;\n";
+                    tokio::fs::write(cfg_inc, content).await?;
+                }
+            }
+            (pma_dir, 8088u16)
+        }
+        "adminer" => {
+            let adm_dir = tools_root.join("adminer");
+            let idx = adm_dir.join("index.php");
+            if !idx.exists() {
+                tokio::fs::create_dir_all(&adm_dir).await?;
+                let bytes = client
+                    .get("https://www.adminer.org/latest.php")
+                    .send()
+                    .await
+                    .map_err(|e| AppError::Config(format!("Tải Adminer lỗi: {e}")))?
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::Config(format!("Đọc Adminer lỗi: {e}")))?;
+                tokio::fs::write(&idx, &bytes).await?;
+            }
+            (adm_dir, 8089u16)
+        }
+        _ => return Err(AppError::ServiceNotFound(tool.to_string())),
+    };
+
+    // Start PHP built-in web server on the admin port if not already listening.
+    if is_port_available(port) {
+        let mut cmd = std::process::Command::new(&php_exe);
+        cmd.args([
+            "-S",
+            &format!("127.0.0.1:{port}"),
+            "-t",
+            &doc_root.to_string_lossy(),
+        ]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.spawn()?;
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+
+    open::that(format!("http://127.0.0.1:{port}"))
+        .map_err(|e| AppError::Config(format!("Không mở được trình duyệt: {e}")))?;
+
+    Ok(())
+}
+
 fn extract_zip_portable(zip_path: &Path, target_dir: &Path, service_id: &str) -> Result<(), AppError> {
     if target_dir.exists() {
         fs::remove_dir_all(target_dir)?;
@@ -169,10 +416,7 @@ fn extract_zip_portable(zip_path: &Path, target_dir: &Path, service_id: &str) ->
         }
     }
 
-    // Flatten if the archive has a single wrapper directory (e.g. `mysql-8.0.40-winx64/` or `pgsql/`).
     flatten_single_subdir(target_dir)?;
-
-    // Ensure default config files exist if template files are shipped.
     prepare_default_configs(target_dir, service_id)?;
 
     Ok(())

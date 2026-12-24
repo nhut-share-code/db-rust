@@ -220,6 +220,8 @@
     <div class="toolbar">
       <button class="btn-success" onclick="startAll()">Start All</button>
       <button class="btn-danger" onclick="stopAll()">Stop All</button>
+      <button onclick="openAdminUi('phpmyadmin')" title="Giao diện quản trị MySQL (tự tải nếu chưa có)">phpMyAdmin</button>
+      <button onclick="openAdminUi('adminer')" title="Giao diện quản trị MySQL / PostgreSQL (tự tải nếu chưa có)">Adminer</button>
       <button class="btn-primary" onclick="openQuickShell()">Quick Shell</button>
       <button onclick="refreshServices()">Refresh</button>
     </div>
@@ -534,22 +536,36 @@
       }
     }
 
+    async function openAdminUi(tool) {
+      showToast(`Đang mở ${tool}... (nếu lần đầu sẽ tự tải)`);
+      try {
+        await invoke('open_admin_ui', { tool });
+      } catch (e) {
+        showToast(String(e), true);
+      }
+    }
+
     let dlServiceId = null;
 
     async function openDownloadModal(id, displayName, version) {
       dlServiceId = id;
-      document.getElementById('dl-title').textContent = `Tải tự động: ${displayName}`;
+      document.getElementById('dl-title').textContent = `Tải tự động (bản mới nhất): ${displayName}`;
       document.getElementById('dl-version').value = version;
+      document.getElementById('dl-url').value = 'Đang dò phiên bản mới nhất...';
       document.getElementById('dl-progress-box').style.display = 'none';
       document.getElementById('dl-bar').style.width = '0%';
-      document.getElementById('dl-start').disabled = false;
-      try {
-        const url = await invoke('get_default_download_url', { serviceId: id });
-        document.getElementById('dl-url').value = url;
-      } catch (_) {
-        document.getElementById('dl-url').value = '';
-      }
+      document.getElementById('dl-start').disabled = true;
       document.getElementById('dl-modal').classList.add('open');
+      try {
+        const res = await invoke('get_default_download_url', { serviceId: id });
+        document.getElementById('dl-version').value = res.version;
+        document.getElementById('dl-url').value = res.url;
+      } catch (e) {
+        document.getElementById('dl-url').value = '';
+        showToast('Không dò được link tự động: ' + e, true);
+      } finally {
+        document.getElementById('dl-start').disabled = false;
+      }
     }
 
     function closeDownloadModal() {
