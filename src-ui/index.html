@@ -691,6 +691,12 @@
         });
         await listen('download-progress', (event) => {
           const p = event.payload;
+          if (p.service_id === 'compass') {
+            const mb = (p.downloaded_bytes / 1048576).toFixed(1);
+            const pct = p.total_bytes ? ` (${Math.min(100, Math.round((p.downloaded_bytes / p.total_bytes) * 100))}%)` : '';
+            showToast(`${p.message} ${mb} MB${pct}`);
+            return;
+          }
           if (p.service_id !== dlServiceId) return;
           const bar = document.getElementById('dl-bar');
           const status = document.getElementById('dl-status');

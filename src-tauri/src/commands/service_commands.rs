@@ -144,6 +144,7 @@ pub async fn download_service(
 
 #[tauri::command]
 pub async fn open_admin_ui(
+    app: AppHandle,
     manager: State<'_, SharedManager>,
     tool: String,
     db_port: Option<u16>,
@@ -157,7 +158,7 @@ pub async fn open_admin_ui(
             _ => manager.get_service_info("mysql").await.map(|i| i.port).unwrap_or(3306),
         },
     };
-    ensure_admin_ui_and_open(manager.base_dir(), &php_info.version, &tool, port).await
+    ensure_admin_ui_and_open(&app, manager.base_dir(), &php_info.version, &tool, port).await
 }
 
 #[tauri::command]

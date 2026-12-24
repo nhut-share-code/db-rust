@@ -334,8 +334,34 @@ pub async fn download_and_extract_service(
     Ok(target_dir)
 }
 
+/// Recursively searches for a MongoDB Compass `.exe` inside `dir`.
+fn find_compass_exe(dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".exe")
+                    && lower.contains("compass")
+                    && !lower.contains("setup")
+                    && !lower.contains("uninstall")
+                {
+                    return Some(path);
+                }
+            }
+        } else if path.is_dir() {
+            if let Some(found) = find_compass_exe(&path) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 /// Ensures phpMyAdmin, Adminer, or MongoDB Compass is downloaded and launches it.
 pub async fn ensure_admin_ui_and_open(
+    app: &AppHandle,
     base_dir: &Path,
     php_version: &str,
     tool: &str,
@@ -346,8 +372,8 @@ pub async fn ensure_admin_ui_and_open(
 
     if tool == "compass" {
         let compass_dir = tools_root.join("compass");
-        let compass_exe = compass_dir.join("MongoDBCompass.exe");
-        if !compass_exe.exists() {
+        if find_compass_exe(&compass_dir).is_none() {
+            emit_progress(app, "compass", 0, None, "downloading", "Đang tìm bản MongoDB Compass mới nhất...");
             let json: serde_json::Value = client
                 .get("https://api.github.com/repos/mongodb-js/compass/releases/latest")
                 .send()
@@ -374,15 +400,32 @@ pub async fn ensure_admin_ui_and_open(
             if let Some(url) = zip_url {
                 tokio::fs::create_dir_all(&tools_root).await?;
                 let tmp_zip = tools_root.join("compass.zip");
-                let bytes = client
+                let resp = client
                     .get(&url)
                     .send()
                     .await
-                    .map_err(|e| AppError::Config(format!("Tải Compass lỗi: {e}")))?
-                    .bytes()
-                    .await
-                    .map_err(|e| AppError::Config(format!("Đọc Compass lỗi: {e}")))?;
-                tokio::fs::write(&tmp_zip, &bytes).await?;
+                    .map_err(|e| AppError::Config(format!("Tải Compass lỗi: {e}")))?;
+                if !resp.status().is_success() {
+                    return Err(AppError::Config(format!("Tải Compass lỗi HTTP {}", resp.status())));
+                }
+                let total = resp.content_length();
+                let mut file = File::create(&tmp_zip)?;
+                let mut stream = resp.bytes_stream();
+                let mut downloaded: u64 = 0;
+                let mut last_emit: u64 = 0;
+                while let Some(chunk) = stream.next().await {
+                    let bytes = chunk.map_err(|e| AppError::Config(format!("Lỗi đọc stream Compass: {e}")))?;
+                    file.write_all(&bytes)?;
+                    downloaded += bytes.len() as u64;
+                    if downloaded - last_emit >= 524_288 || total == Some(downloaded) {
+                        last_emit = downloaded;
+                        emit_progress(app, "compass", downloaded, total, "downloading", "Đang tải MongoDB Compass...");
+                    }
+                }
+                file.flush()?;
+                drop(file);
+
+                emit_progress(app, "compass", downloaded, total, "extracting", "Đang giải nén MongoDB Compass...");
                 let z = tmp_zip.clone();
                 let d = compass_dir.clone();
                 tokio::task::spawn_blocking(move || extract_zip_portable(&z, &d, "compass"))
@@ -392,6 +435,7 @@ pub async fn ensure_admin_ui_and_open(
             } else if let Some(url) = exe_url {
                 tokio::fs::create_dir_all(&compass_dir).await?;
                 let installer = compass_dir.join("MongoDBCompassSetup.exe");
+                emit_progress(app, "compass", 0, None, "downloading", "Đang tải bộ cài MongoDB Compass...");
                 let bytes = client
                     .get(&url)
                     .send()
@@ -410,11 +454,15 @@ pub async fn ensure_admin_ui_and_open(
             }
         }
 
-        if compass_exe.exists() {
-            std::process::Command::new(&compass_exe)
-                .arg(format!("mongodb://127.0.0.1:{db_port}"))
-                .spawn()?;
-        }
+        let exe = find_compass_exe(&compass_dir).ok_or_else(|| {
+            AppError::Config(format!(
+                "Không tìm thấy file thực thi MongoDB Compass trong '{}'",
+                compass_dir.display()
+            ))
+        })?;
+        std::process::Command::new(&exe)
+            .arg(format!("mongodb://127.0.0.1:{db_port}"))
+            .spawn()?;
         return Ok(());
     }
 
