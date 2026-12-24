@@ -1,10 +1,11 @@
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::core::port::{is_port_available, suggest_available_port};
 use crate::core::process::{LogEntry, ProcessManager};
 use crate::core::traits::ServiceRuntimeInfo;
 use crate::error::AppError;
+use crate::utils::downloader::{default_download_url, download_and_extract_service};
 use crate::utils::shell::open_quick_shell;
 
 pub type SharedManager = Arc<ProcessManager>;
@@ -103,4 +104,32 @@ pub async fn open_service_config(
 pub async fn launch_quick_shell(manager: State<'_, SharedManager>) -> Result<(), AppError> {
     let bin_dirs = manager.get_all_bin_dirs().await;
     open_quick_shell(manager.base_dir(), &bin_dirs)
+}
+
+#[tauri::command]
+pub async fn get_default_download_url(service_id: String) -> Result<String, AppError> {
+    default_download_url(&service_id)
+        .map(str::to_string)
+        .ok_or_else(|| AppError::ServiceNotFound(service_id))
+}
+
+#[tauri::command]
+pub async fn download_service(
+    app: AppHandle,
+    manager: State<'_, SharedManager>,
+    service_id: String,
+    version: String,
+    url: Option<String>,
+) -> Result<(), AppError> {
+    let target_url = match url.filter(|u| !u.trim().is_empty()) {
+        Some(u) => u,
+        None => default_download_url(&service_id)
+            .map(str::to_string)
+            .ok_or_else(|| AppError::ServiceNotFound(service_id.clone()))?,
+    };
+
+    download_and_extract_service(&app, manager.base_dir(), &service_id, &version, &target_url)
+        .await?;
+    manager.update_version(&service_id, version).await?;
+    Ok(())
 }

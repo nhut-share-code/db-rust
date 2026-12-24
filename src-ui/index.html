@@ -176,12 +176,42 @@
     }
     #toast.error { border-color: var(--danger); color: #fecaca; }
     #toast.ok { border-color: var(--success); color: #bbf7d0; }
+
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72);
+      display: none; align-items: center; justify-content: center; z-index: 60;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; width: 520px; max-width: 92vw; padding: 18px 20px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .modal h3 { font-size: 15px; }
+    .modal label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+    .modal input.full-input {
+      width: 100%; background: var(--surface-2); border: 1px solid var(--border);
+      color: var(--text); padding: 8px 10px; border-radius: 6px; font-size: 12.5px; font-family: var(--mono);
+    }
+    .progress-wrap {
+      width: 100%; height: 10px; background: var(--surface-2); border-radius: 999px;
+      overflow: hidden; border: 1px solid var(--border);
+    }
+    .progress-bar { height: 100%; width: 0%; background: var(--primary); transition: width 0.15s; }
+    .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <div class="logo">DB</div>
+      <div class="logo" style="background:transparent; padding:0;">
+        <svg viewBox="0 0 64 64" width="34" height="34" aria-label="Rust Logo">
+          <circle cx="32" cy="32" r="28" fill="#18181b"/>
+          <circle cx="32" cy="32" r="22" fill="none" stroke="#f74c00" stroke-width="6" stroke-dasharray="6.2 5.3"/>
+          <circle cx="32" cy="32" r="19" fill="none" stroke="#f74c00" stroke-width="5"/>
+          <text x="32" y="40" text-anchor="middle" fill="#ffffff" font-family="Arial Black, sans-serif" font-size="24" font-weight="900">R</text>
+        </svg>
+      </div>
       <div>
         <h1>DB-RUST</h1>
         <p>Portable Local Dev Stack (PHP · MySQL · PostgreSQL · MongoDB · Redis)</p>
@@ -238,6 +268,28 @@
   </main>
 
   <div id="toast"></div>
+
+  <div class="modal-backdrop" id="dl-modal">
+    <div class="modal">
+      <h3 id="dl-title">Tải gói Portable</h3>
+      <div>
+        <label>Phiên bản lưu trong thư mục <code>bin/</code></label>
+        <input id="dl-version" class="full-input" />
+      </div>
+      <div>
+        <label>Link tải trực tiếp (.zip Windows x64)</label>
+        <input id="dl-url" class="full-input" />
+      </div>
+      <div id="dl-progress-box" style="display:none; flex-direction:column; gap:6px;">
+        <div class="progress-wrap"><div class="progress-bar" id="dl-bar"></div></div>
+        <div id="dl-status" style="font-size:12px; color:var(--muted);">Đang chuẩn bị...</div>
+      </div>
+      <div class="modal-footer">
+        <button id="dl-cancel" onclick="closeDownloadModal()">Đóng</button>
+        <button id="dl-start" class="btn-primary" onclick="startDownload()">Bắt đầu tải</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     const invoke = window.__TAURI__?.core?.invoke;
@@ -322,9 +374,12 @@
             <td class="actions-cell">
               ${isRunning
                 ? `<button class="btn-sm btn-danger" onclick="stopSvc('${s.id}')">Stop</button>`
-                : `<button class="btn-sm btn-success" onclick="startSvc('${s.id}')">Start</button>`
+                : `<button class="btn-sm btn-success" onclick="startSvc('${s.id}')" ${!s.installed ? 'disabled title="Chưa có file thực thi trong bin/"' : ''}>Start</button>`
               }
-              <button class="btn-sm" onclick="restartSvc('${s.id}')">Restart</button>
+              <button class="btn-sm" onclick="restartSvc('${s.id}')" ${!s.installed ? 'disabled' : ''}>Restart</button>
+              <button class="btn-sm ${!s.installed ? 'btn-primary' : ''}" onclick="openDownloadModal('${s.id}', '${escapeHtml(s.display_name)}', '${escapeHtml(s.version)}')" ${isRunning ? 'disabled' : ''}>
+                ${s.installed ? 'Tải lại' : 'Tải tự động'}
+              </button>
               <button class="btn-sm" onclick="openConfig('${s.id}')">Config</button>
               <button class="btn-sm" onclick="viewLogs('${s.id}')">Logs</button>
             </td>
@@ -479,12 +534,72 @@
       }
     }
 
+    let dlServiceId = null;
+
+    async function openDownloadModal(id, displayName, version) {
+      dlServiceId = id;
+      document.getElementById('dl-title').textContent = `Tải tự động: ${displayName}`;
+      document.getElementById('dl-version').value = version;
+      document.getElementById('dl-progress-box').style.display = 'none';
+      document.getElementById('dl-bar').style.width = '0%';
+      document.getElementById('dl-start').disabled = false;
+      try {
+        const url = await invoke('get_default_download_url', { serviceId: id });
+        document.getElementById('dl-url').value = url;
+      } catch (_) {
+        document.getElementById('dl-url').value = '';
+      }
+      document.getElementById('dl-modal').classList.add('open');
+    }
+
+    function closeDownloadModal() {
+      document.getElementById('dl-modal').classList.remove('open');
+    }
+
+    async function startDownload() {
+      const version = document.getElementById('dl-version').value.trim();
+      const url = document.getElementById('dl-url').value.trim();
+      if (!version || !url) {
+        showToast('Vui lòng nhập phiên bản và link tải', true);
+        return;
+      }
+      document.getElementById('dl-start').disabled = true;
+      document.getElementById('dl-progress-box').style.display = 'flex';
+      document.getElementById('dl-status').textContent = 'Đang bắt đầu tải...';
+      try {
+        await invoke('download_service', { serviceId: dlServiceId, version, url });
+        showToast(`Đã tải và giải nén ${dlServiceId} thành công!`);
+        closeDownloadModal();
+        refreshServices();
+      } catch (e) {
+        document.getElementById('dl-start').disabled = false;
+        document.getElementById('dl-status').textContent = 'Lỗi: ' + e;
+        showToast(String(e), true);
+      }
+    }
+
     async function init() {
       await refreshServices();
       setInterval(refreshServices, 1500);
       if (listen) {
         await listen('service-log', (event) => {
           pushLogEntry(event.payload);
+        });
+        await listen('download-progress', (event) => {
+          const p = event.payload;
+          if (p.service_id !== dlServiceId) return;
+          const bar = document.getElementById('dl-bar');
+          const status = document.getElementById('dl-status');
+          if (p.total_bytes && p.total_bytes > 0) {
+            const pct = Math.min(100, Math.round((p.downloaded_bytes / p.total_bytes) * 100));
+            bar.style.width = pct + '%';
+            const mb = (p.downloaded_bytes / 1048576).toFixed(1);
+            const tot = (p.total_bytes / 1048576).toFixed(1);
+            status.textContent = `${p.message} (${mb} / ${tot} MB - ${pct}%)`;
+          } else {
+            const mb = (p.downloaded_bytes / 1048576).toFixed(1);
+            status.textContent = `${p.message} (${mb} MB)`;
+          }
         });
       }
     }

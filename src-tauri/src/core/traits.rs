@@ -36,6 +36,7 @@ pub struct ServiceRuntimeInfo {
     pub cpu_usage: f32,
     pub memory_bytes: u64,
     pub config_path: String,
+    pub installed: bool,
 }
 
 /// Core extensibility trait: implement this for any new SQL, NoSQL, or Web service

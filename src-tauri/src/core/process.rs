@@ -409,20 +409,22 @@ impl ProcessManager {
             let m = pid.and_then(|p| metrics.get(&p)).copied().unwrap_or_default();
             let status = statuses.get(id).cloned().unwrap_or(ServiceStatus::Stopped);
 
+            let ver_str = svc_cfg.map(|c| c.version.as_str()).unwrap_or("default");
             list.push(ServiceRuntimeInfo {
                 id: id.clone(),
                 display_name: svc.display_name().to_string(),
                 category: svc.category(),
                 status,
-                version,
+                version: version.clone(),
                 port,
                 pid,
                 cpu_usage: m.cpu_usage,
                 memory_bytes: m.memory_bytes,
                 config_path: svc
-                    .config_path(&self.base_dir, &svc_cfg.map(|c| c.version.as_str()).unwrap_or("default"))
+                    .config_path(&self.base_dir, ver_str)
                     .to_string_lossy()
                     .to_string(),
+                installed: svc.executable_path(&self.base_dir, &version).exists(),
             });
         }
         list.sort_by(|a, b| a.id.cmp(&b.id));

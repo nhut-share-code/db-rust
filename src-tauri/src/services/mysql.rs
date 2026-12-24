@@ -45,9 +45,28 @@ impl ManagedService for MysqlService {
     async fn pre_start_hook(
         &self,
         base_dir: &Path,
-        _cfg: &ServiceInstanceConfig,
+        cfg: &ServiceInstanceConfig,
     ) -> Result<(), AppError> {
-        tokio::fs::create_dir_all(base_dir.join("data").join("mysql")).await?;
+        let data_dir = base_dir.join("data").join("mysql");
+        tokio::fs::create_dir_all(&data_dir).await?;
+
+        // Auto-initialize MySQL data directory on first run if `mysql` system schema is missing.
+        if !data_dir.join("mysql").exists() {
+            let mysqld = self.executable_path(base_dir, &cfg.version);
+            let mut cmd = tokio::process::Command::new(mysqld);
+            cmd.args([
+                "--initialize-insecure",
+                &format!("--datadir={}", data_dir.to_string_lossy()),
+            ]);
+            #[cfg(windows)]
+            cmd.creation_flags(0x0800_0000);
+            let status = cmd.status().await?;
+            if !status.success() {
+                return Err(AppError::Config(
+                    "MySQL --initialize-insecure thất bại".to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 

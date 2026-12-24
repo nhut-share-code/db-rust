@@ -44,9 +44,39 @@ impl ManagedService for PostgresService {
     async fn pre_start_hook(
         &self,
         base_dir: &Path,
-        _cfg: &ServiceInstanceConfig,
+        cfg: &ServiceInstanceConfig,
     ) -> Result<(), AppError> {
-        tokio::fs::create_dir_all(base_dir.join("data").join("postgresql")).await?;
+        let data_dir = base_dir.join("data").join("postgresql");
+        tokio::fs::create_dir_all(&data_dir).await?;
+
+        // Auto-initialize PostgreSQL cluster on first run if `PG_VERSION` is missing.
+        if !data_dir.join("PG_VERSION").exists() {
+            let initdb = base_dir
+                .join("bin")
+                .join("postgresql")
+                .join(&cfg.version)
+                .join("bin")
+                .join(exe_name("initdb"));
+            if initdb.exists() {
+                let mut cmd = tokio::process::Command::new(initdb);
+                cmd.args([
+                    "-D",
+                    &data_dir.to_string_lossy(),
+                    "-U",
+                    "postgres",
+                    "-A",
+                    "trust",
+                    "-E",
+                    "UTF8",
+                ]);
+                #[cfg(windows)]
+                cmd.creation_flags(0x0800_0000);
+                let status = cmd.status().await?;
+                if !status.success() {
+                    return Err(AppError::Config("PostgreSQL initdb thất bại".to_string()));
+                }
+            }
+        }
         Ok(())
     }
 
