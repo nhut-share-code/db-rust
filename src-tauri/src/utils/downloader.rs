@@ -27,8 +27,18 @@ pub struct ResolvedDownload {
 }
 
 fn http_client() -> Result<reqwest::Client, AppError> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static("*/*"),
+    );
+    headers.insert(
+        reqwest::header::ACCEPT_LANGUAGE,
+        reqwest::header::HeaderValue::from_static("en-US,en;q=0.9"),
+    );
     reqwest::Client::builder()
-        .user_agent("DB-RUST/0.1 (Windows x64)")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .default_headers(headers)
         .build()
         .map_err(|e| AppError::Config(format!("HTTP client error: {e}")))
 }
