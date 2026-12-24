@@ -47,24 +47,41 @@ pub async fn resolve_latest_download_url(service_id: &str) -> Result<ResolvedDow
 
     match service_id {
         "mysql" => {
-            if let Ok(resp) = client.get("https://dev.mysql.com/downloads/mysql/").send().await {
-                if let Ok(html) = resp.text().await {
-                    // Look for e.g. `mysql-8.4.4-winx64.zip` or `mysql-9.2.0-winx64.zip`
-                    if let Some(end_idx) = html.find("-winx64.zip") {
-                        let before = &html[..end_idx];
-                        if let Some(start_idx) = before.rfind("mysql-") {
-                            let ver = &before[start_idx + "mysql-".len()..];
-                            let parts: Vec<&str> = ver.split('.').collect();
-                            if parts.len() >= 2 && ver.chars().all(|c| c.is_ascii_digit() || c == '.') {
-                                let major_minor = format!("{}.{}", parts[0], parts[1]);
-                                let url = format!(
-                                    "https://cdn.mysql.com/Downloads/MySQL-{}/mysql-{}-winx64.zip",
-                                    major_minor, ver
-                                );
-                                return Ok(ResolvedDownload {
-                                    version: ver.to_string(),
-                                    url,
-                                });
+            for page in [
+                "https://dev.mysql.com/downloads/mysql/?os=2",
+                "https://dev.mysql.com/downloads/mysql/8.4.html?os=2",
+            ] {
+                if let Ok(resp) = client.get(page).send().await {
+                    if let Ok(html) = resp.text().await {
+                        if let Some(end_idx) = html.find("-winx64.zip") {
+                            let before = &html[..end_idx];
+                            if let Some(start_idx) = before.rfind("mysql-") {
+                                let ver = &before[start_idx + "mysql-".len()..];
+                                let parts: Vec<&str> = ver.split('.').collect();
+                                if parts.len() >= 2
+                                    && ver.chars().all(|c| c.is_ascii_digit() || c == '.')
+                                {
+                                    let major_minor = format!("{}.{}", parts[0], parts[1]);
+                                    let cdn_url = format!(
+                                        "https://dev.mysql.com/get/Downloads/MySQL-{}/mysql-{}-winx64.zip",
+                                        major_minor, ver
+                                    );
+                                    if let Ok(head) = client.head(&cdn_url).send().await {
+                                        if head.status().is_success() {
+                                            return Ok(ResolvedDownload {
+                                                version: ver.to_string(),
+                                                url: cdn_url,
+                                            });
+                                        }
+                                    }
+                                    return Ok(ResolvedDownload {
+                                        version: ver.to_string(),
+                                        url: format!(
+                                            "https://downloads.mysql.com/archives/get/p/23/file/mysql-{}-winx64.zip",
+                                            ver
+                                        ),
+                                    });
+                                }
                             }
                         }
                     }
@@ -72,7 +89,8 @@ pub async fn resolve_latest_download_url(service_id: &str) -> Result<ResolvedDow
             }
             Ok(ResolvedDownload {
                 version: "8.4.3".to_string(),
-                url: "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.3-winx64.zip".to_string(),
+                url: "https://downloads.mysql.com/archives/get/p/23/file/mysql-8.4.3-winx64.zip"
+                    .to_string(),
             })
         }
         "php" => {
