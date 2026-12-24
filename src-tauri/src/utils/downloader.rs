@@ -370,6 +370,95 @@ pub async fn ensure_admin_ui_and_open(
     let tools_root = base_dir.join("bin").join("tools");
     let client = http_client()?;
 
+    if tool == "pgadmin" {
+        let pgadmin_dir = tools_root.join("pgadmin4");
+        let candidates = [
+            pgadmin_dir.join("runtime").join("pgAdmin4.exe"),
+            PathBuf::from(r"C:\Program Files\pgAdmin 4\runtime\pgAdmin4.exe"),
+            PathBuf::from(format!(
+                r"{}\Programs\pgAdmin 4\runtime\pgAdmin4.exe",
+                std::env::var("LOCALAPPDATA").unwrap_or_default()
+            )),
+        ];
+
+        if let Some(exe) = candidates.iter().find(|p| p.exists()) {
+            std::process::Command::new(exe).spawn()?;
+            return Ok(());
+        }
+
+        emit_progress(app, "pgadmin", 0, None, "downloading", "Đang tìm bản pgAdmin 4 mới nhất...");
+        let ver_json: serde_json::Value = client
+            .get("https://www.pgadmin.org/versions.json")
+            .send()
+            .await
+            .map_err(|e| AppError::Config(format!("Không lấy được phiên bản pgAdmin 4: {e}")))?
+            .json()
+            .await
+            .map_err(|e| AppError::Config(format!("Lỗi JSON pgAdmin 4: {e}")))?;
+
+        let ver = ver_json["pgadmin4"]["version"]
+            .as_str()
+            .unwrap_or("8.14");
+        let url = format!(
+            "https://ftp.postgresql.org/pub/pgadmin/pgadmin4/v{ver}/windows/pgadmin4-{ver}-x64.exe"
+        );
+
+        tokio::fs::create_dir_all(&pgadmin_dir).await?;
+        let setup_exe = pgadmin_dir.join(format!("pgadmin4-{ver}-x64.exe"));
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| AppError::Config(format!("Tải pgAdmin 4 lỗi: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(AppError::Config(format!(
+                "Tải pgAdmin 4 lỗi HTTP {} ({})",
+                resp.status(),
+                url
+            )));
+        }
+        let total = resp.content_length();
+        let mut file = File::create(&setup_exe)?;
+        let mut stream = resp.bytes_stream();
+        let mut downloaded: u64 = 0;
+        let mut last_emit: u64 = 0;
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| AppError::Config(format!("Lỗi đọc stream pgAdmin 4: {e}")))?;
+            file.write_all(&bytes)?;
+            downloaded += bytes.len() as u64;
+            if downloaded - last_emit >= 524_288 || total == Some(downloaded) {
+                last_emit = downloaded;
+                emit_progress(app, "pgadmin", downloaded, total, "downloading", "Đang tải pgAdmin 4...");
+            }
+        }
+        file.flush()?;
+        drop(file);
+
+        emit_progress(app, "pgadmin", downloaded, total, "installing", "Đang cài đặt pgAdmin 4 vào bin/tools/pgadmin4...");
+        let dir_arg = format!("/DIR={}", pgadmin_dir.to_string_lossy());
+        let status = tokio::process::Command::new(&setup_exe)
+            .args([
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/CURRENTUSER",
+                &dir_arg,
+            ])
+            .status()
+            .await?;
+        let _ = tokio::fs::remove_file(&setup_exe).await;
+
+        if !status.success() {
+            return Err(AppError::Config("Cài đặt pgAdmin 4 thất bại".to_string()));
+        }
+
+        let installed_exe = pgadmin_dir.join("runtime").join("pgAdmin4.exe");
+        if installed_exe.exists() {
+            std::process::Command::new(&installed_exe).spawn()?;
+        }
+        return Ok(());
+    }
+
     if tool == "compass" {
         let compass_dir = tools_root.join("compass");
         if find_compass_exe(&compass_dir).is_none() {

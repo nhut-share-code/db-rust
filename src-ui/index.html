@@ -572,8 +572,8 @@
         return `<button class="btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="openAdminUi('phpmyadmin', ${s.port})">${busy ? 'Đang mở...' : 'Admin'}</button>`;
       }
       if (s.id === 'postgresql') {
-        const busy = busyAdminTools.has('adminer');
-        return `<button class="btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="openAdminUi('adminer', ${s.port})">${busy ? 'Đang mở...' : 'Admin'}</button>`;
+        const busy = busyAdminTools.has('pgadmin');
+        return `<button class="btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="openAdminUi('pgadmin', ${s.port})">${busy ? 'Đang tải...' : 'Admin'}</button>`;
       }
       if (s.id === 'mongodb') {
         const busy = busyAdminTools.has('compass');
@@ -691,7 +691,7 @@
         });
         await listen('download-progress', (event) => {
           const p = event.payload;
-          if (p.service_id === 'compass') {
+          if (p.service_id === 'compass' || p.service_id === 'pgadmin') {
             const mb = (p.downloaded_bytes / 1048576).toFixed(1);
             const pct = p.total_bytes ? ` (${Math.min(100, Math.round((p.downloaded_bytes / p.total_bytes) * 100))}%)` : '';
             showToast(`${p.message} ${mb} MB${pct}`);

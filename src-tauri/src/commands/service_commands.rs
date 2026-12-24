@@ -153,7 +153,7 @@ pub async fn open_admin_ui(
     let port = match db_port {
         Some(p) => p,
         None => match tool.as_str() {
-            "adminer" => manager.get_service_info("postgresql").await.map(|i| i.port).unwrap_or(5432),
+            "adminer" | "pgadmin" => manager.get_service_info("postgresql").await.map(|i| i.port).unwrap_or(5432),
             "compass" => manager.get_service_info("mongodb").await.map(|i| i.port).unwrap_or(27017),
             _ => manager.get_service_info("mysql").await.map(|i| i.port).unwrap_or(3306),
         },
