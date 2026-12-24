@@ -1,0 +1,45 @@
+name: Build DB-RUST Portable & Installer
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Check & Test Rust backend
+        working-directory: src-tauri
+        run: |
+          cargo check
+          cargo test
+
+      - name: Build release binary (portable)
+        working-directory: src-tauri
+        run: cargo build --release
+
+      - name: Package portable artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-portable/bin, dist-portable/config, dist-portable/data | Out-Null
+          Copy-Item src-tauri/target/release/db-rust.exe dist-portable/db-rust.exe
+
+      - name: Upload portable DB-RUST
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-rust-windows-x64-portable
+          path: dist-portable/
