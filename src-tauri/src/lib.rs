@@ -62,6 +62,7 @@ pub fn run() {
             service_commands::get_default_download_url,
             service_commands::download_service,
             service_commands::open_admin_ui,
+            service_commands::install_service_from_zip,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DB-RUST tauri application");

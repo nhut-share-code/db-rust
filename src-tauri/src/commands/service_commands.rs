@@ -6,8 +6,8 @@ use crate::core::process::{LogEntry, ProcessManager};
 use crate::core::traits::ServiceRuntimeInfo;
 use crate::error::AppError;
 use crate::utils::downloader::{
-    download_and_extract_service, ensure_admin_ui_and_open, resolve_latest_download_url,
-    ResolvedDownload,
+    download_and_extract_service, ensure_admin_ui_and_open, install_local_zip_service,
+    resolve_latest_download_url, ResolvedDownload,
 };
 use crate::utils::shell::open_quick_shell;
 
@@ -149,4 +149,17 @@ pub async fn open_admin_ui(
 ) -> Result<(), AppError> {
     let php_info = manager.get_service_info("php").await?;
     ensure_admin_ui_and_open(manager.base_dir(), &php_info.version, &tool).await
+}
+
+#[tauri::command]
+pub async fn install_service_from_zip(
+    manager: State<'_, SharedManager>,
+    service_id: String,
+    version: String,
+    zip_path: String,
+) -> Result<(), AppError> {
+    let path = std::path::PathBuf::from(zip_path.trim().trim_matches('"'));
+    install_local_zip_service(manager.base_dir(), &service_id, &version, &path).await?;
+    manager.update_version(&service_id, version).await?;
+    Ok(())
 }

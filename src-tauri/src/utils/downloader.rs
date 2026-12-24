@@ -39,6 +39,7 @@ fn http_client() -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .default_headers(headers)
+        .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| AppError::Config(format!("HTTP client error: {e}")))
 }
@@ -411,6 +412,31 @@ pub async fn ensure_admin_ui_and_open(
         .map_err(|e| AppError::Config(format!("Không mở được trình duyệt: {e}")))?;
 
     Ok(())
+}
+
+/// Extracts a local `.zip` archive already downloaded by the user into `bin/<service_id>/<version>/`.
+pub async fn install_local_zip_service(
+    base_dir: &Path,
+    service_id: &str,
+    version: &str,
+    zip_path: &Path,
+) -> Result<PathBuf, AppError> {
+    if !zip_path.exists() {
+        return Err(AppError::Config(format!(
+            "Không tìm thấy file ZIP: {}",
+            zip_path.display()
+        )));
+    }
+    let target_dir = base_dir.join("bin").join(service_id).join(version);
+    let zip_clone = zip_path.to_path_buf();
+    let target_clone = target_dir.clone();
+    let svc_clone = service_id.to_string();
+
+    tokio::task::spawn_blocking(move || extract_zip_portable(&zip_clone, &target_clone, &svc_clone))
+        .await
+        .map_err(|e| AppError::Config(format!("Extract task panic: {e}")))??;
+
+    Ok(target_dir)
 }
 
 fn extract_zip_portable(zip_path: &Path, target_dir: &Path, service_id: &str) -> Result<(), AppError> {

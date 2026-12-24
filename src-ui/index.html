@@ -282,6 +282,10 @@
         <label>Link tải trực tiếp (.zip Windows x64)</label>
         <input id="dl-url" class="full-input" />
       </div>
+      <div>
+        <label>Hoặc đường dẫn file .zip đã tải sẵn trên máy (tùy chọn)</label>
+        <input id="dl-local-zip" class="full-input" placeholder="Ví dụ: C:\Users\...\Downloads\mysql-8.4.3-winx64.zip" />
+      </div>
       <div id="dl-progress-box" style="display:none; flex-direction:column; gap:6px;">
         <div class="progress-wrap"><div class="progress-bar" id="dl-bar"></div></div>
         <div id="dl-status" style="font-size:12px; color:var(--muted);">Đang chuẩn bị...</div>
@@ -552,6 +556,7 @@
       document.getElementById('dl-title').textContent = `Tải tự động (bản mới nhất): ${displayName}`;
       document.getElementById('dl-version').value = version;
       document.getElementById('dl-url').value = 'Đang dò phiên bản mới nhất...';
+      document.getElementById('dl-local-zip').value = '';
       document.getElementById('dl-progress-box').style.display = 'none';
       document.getElementById('dl-bar').style.width = '0%';
       document.getElementById('dl-start').disabled = true;
@@ -575,16 +580,28 @@
     async function startDownload() {
       const version = document.getElementById('dl-version').value.trim();
       const url = document.getElementById('dl-url').value.trim();
-      if (!version || !url) {
-        showToast('Vui lòng nhập phiên bản và link tải', true);
+      const localZip = document.getElementById('dl-local-zip').value.trim();
+      if (!version || (!url && !localZip)) {
+        showToast('Vui lòng nhập phiên bản và link tải (hoặc đường dẫn file .zip)', true);
         return;
       }
       document.getElementById('dl-start').disabled = true;
       document.getElementById('dl-progress-box').style.display = 'flex';
-      document.getElementById('dl-status').textContent = 'Đang bắt đầu tải...';
+      document.getElementById('dl-status').textContent = localZip
+        ? 'Đang giải nén file .zip trên máy...'
+        : 'Đang bắt đầu tải...';
       try {
-        await invoke('download_service', { serviceId: dlServiceId, version, url });
-        showToast(`Đã tải và giải nén ${dlServiceId} thành công!`);
+        if (localZip) {
+          await invoke('install_service_from_zip', {
+            serviceId: dlServiceId,
+            version,
+            zipPath: localZip
+          });
+          showToast(`Đã giải nén ${dlServiceId} (${version}) thành công!`);
+        } else {
+          await invoke('download_service', { serviceId: dlServiceId, version, url });
+          showToast(`Đã tải và giải nén ${dlServiceId} thành công!`);
+        }
         closeDownloadModal();
         refreshServices();
       } catch (e) {
